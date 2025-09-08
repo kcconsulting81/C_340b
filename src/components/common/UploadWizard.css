@@ -1,0 +1,7 @@
+/* src/components/common/UploadWizard.css */
+.upload-wizard-dropzone {
+  position: relative;
+}
+.upload-wizard-input {
+  display: none;
+}

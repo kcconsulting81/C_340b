@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: commander-340b
+metadata:
+  template: commander-340b@0.0.1-beta
+services:
+  api:
+    project: ./api
+    language: js
+    host: function
+infra:
+  provider: bicep
+  path: infra

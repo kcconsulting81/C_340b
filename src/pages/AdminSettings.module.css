@@ -1,0 +1,53 @@
+.passwordModalContentBox {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  background: var(--background, #fff);
+  padding: 1.25rem;
+  border-radius: 0.5rem;
+  box-shadow: 0 4px 24px -4px rgba(0,0,0,0.15);
+  min-width: 260px;
+}
+.passwordInput {
+  margin-top: 0.25rem;
+  width: 100%;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--input));
+  border-radius: 0.375rem;
+  font-size: 0.875rem;
+}
+.passwordModalButtonRow {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.passwordModalButtonRow button {
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  border: none;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.75rem;
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+.passwordModalButtonRow button[disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.passwordModalButtonRow button[type="button"]:first-child {
+  background: hsl(var(--secondary));
+  color: hsl(var(--secondary-foreground));
+}
+.password-modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+.password-modal-content { /* wrapper for potential animations */
+  display: contents;
+}

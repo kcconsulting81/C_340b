@@ -1,0 +1,125 @@
+
+@import url('https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap');
+@font-face {
+  font-family: 'Ropa Mix Pro';
+  src: url('/dist/fonts/RopaMixPro-Regular.woff2') format('woff2'),
+       url('/dist/fonts/RopaMixPro-Regular.woff') format('woff');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Ropa Mix Pro';
+  src: url('/dist/fonts/RopaMixPro-Bold.woff2') format('woff2'),
+       url('/dist/fonts/RopaMixPro-Bold.woff') format('woff');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+/* Add other weights/styles as needed */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+/* Ensure this file is processed by Tailwind CSS via your build tool (e.g., PostCSS, Vite, Webpack).
+   If you see "Unknown at rule @tailwind", check your build configuration to confirm Tailwind is set up correctly. */
+
+/* The @tailwind directives are present below. 
+   Ensure Tailwind CSS is installed and configured to avoid unknown at-rule errors. */
+
+/* Definition of the design system. All colors, gradients, fonts, etc should be defined here. 
+All colors MUST be HSL.
+*/
+
+@layer base {
+
+  :root {
+    /* Mount Carmel Brand Tokens (HSL) Core UI*/
+    --background: 40 100% 98.8%; /* Soft White */
+    --foreground: 300 4.5% 13.1%; /* Dark Charcoal */
+    --border: 210 4.5% 82.7%; /* Light Gray */
+    --input: 210 4.5% 82.7%; /* Light Gray */
+    --ring: 341 65% 33%; /* Mustum */
+
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+
+    --primary: 341 65% 33.1%; /* Mustum */
+    --primary-foreground: 40 100% 98.8%; /* Soft White */
+    --secondary: 60 3% 93.5%; /* Cloud */
+    --secondary-foreground: 300 4.5% 13.1%;/* Charcoal #232023 */
+    --muted: 60 3% 93.5%;   /* Cloud */
+    --muted-foreground: 214 4% 33.9%; /* Porpoise #53565A */
+    --accent: 175 48% 54%; /* Turquoise #51C2B9 */
+    --accent-foreground: 300 4.5% 13.1%; /* Charcoal */
+    --card: 40 100% 98.8%; /* Soft White */
+    --card-foreground: 300 4.5% 13.1%;  /* Dark Charcoal */
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 210 40% 98%;
+
+    --radius: 0.5rem;
+
+    /* Sidebar */
+    --sidebar-background: 0 0% 98%;
+    --sidebar-foreground: 240 5% 26%;
+    --sidebar-primary: 341 64% 33%;
+    --sidebar-primary-foreground: 0 0% 98%;
+    --sidebar-accent: 0 0% 95%;
+    --sidebar-accent-foreground: 240 6% 10%;
+    --sidebar-border: 220 13% 91%;
+    --sidebar-ring: 217 91% 60%;
+
+    /* Brand Accents */
+    --brand-turquoise: 175 48% 54%;
+    --brand-cerise: 340 84% 61%;
+    --brand-indigo: 249 50% 28%;
+    --brand-amber: 21 89% 54%;
+
+    /* Gradients & Shadows */
+    --gradient-primary: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--brand-cerise)));
+    --gradient-accent: linear-gradient(135deg, hsl(var(--brand-turquoise)), hsl(var(--brand-indigo)));
+    --shadow-elegant: 0 10px 30px -10px hsla(var(--primary), 0.35);
+    --shadow-glow: 0 0 40px hsla(var(--brand-cerise), 0.35);
+  }
+
+  .dark {
+    --background: 300 4.5% 13.1%;  /* Charcoal */
+    --foreground: 40 100% 98.8%;   /* Soft White */
+    --border:     214 4% 33.9%;    /* Porpoise #53565A */
+    --input:      214 4% 33.9%;
+    --ring:       40 100% 98.8%;   /* Soft White for focus in dark */
+    --card: 222 84% 6%;
+    --card-foreground: 210 40% 98%;
+    --muted:                214 4% 33.9%;
+    --muted-foreground:     210 4.5% 82.7%;
+    --secondary:            214 4% 33.9%;
+    --secondary-foreground: 40 100% 98.8%;
+    --accent:               341 65% 33.1%; /* Mustum pop in dark */
+    --accent-foreground:    40 100% 98.8%;
+    --popover: 222 84% 6%;
+    --popover-foreground: 210 40% 98%;
+
+    --primary: 0 0% 100%;
+    --primary-foreground: 249 50% 20%;
+  }
+
+  /* Custom font classes for Tailwind */
+  .font-body {
+    font-family: 'Roboto', 'Ropa Mix Pro', Arial, sans-serif;
+    font-weight: 400;
+  }
+  .font-heading {
+    font-family: 'Ropa Mix Pro', 'Roboto', Arial, sans-serif;
+    font-weight: 700;
+  }
+}
+
+@layer utilities {
+  .bg-gradient-primary { background-image: var(--gradient-primary); }
+  .bg-gradient-accent { background-image: var(--gradient-accent); }
+  .shadow-elegant { box-shadow: var(--shadow-elegant); }
+  .shadow-glow { box-shadow: var(--shadow-glow); }
+}
