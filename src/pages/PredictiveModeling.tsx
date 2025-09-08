@@ -39,16 +39,37 @@ function TopNdcPieChart({ ndcs }) {
 }
 
 function AIRecommendations({ ndcBreakdown }) {
-  const orphanNDCs = ndcBreakdown.filter(n => n.orphan);
-  const orphanSpend = orphanNDCs.reduce((sum, n) => sum + n.b_total + n.gpo_total + n.wac_total, 0);
+  // Compute orphan-only impact switching DSH -> RRC
+  const orphanRows = (ndcBreakdown || []).filter((r: any) => r.orphan);
+  const toCurrency = (n: number) => `$${Number(n || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const rowsWithImpact = orphanRows.map((row: any) => {
+    const dshSpend = Number(row.b_total || 0) + Number(row.gpo_total || 0) + Number(row.wac_total || 0);
+    let rrcSpend = 0;
+    if ((row.rrc_b_dollars || 0) > 0 || (row.rrc_gpo_dollars || 0) > 0) {
+      rrcSpend = Number(row.rrc_b_dollars || 0) + Number(row.rrc_gpo_dollars || 0);
+    } else if (row.hasVoluntary) {
+      rrcSpend = (row.b_packages * row.b_avg_price) + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+    } else {
+      rrcSpend = (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+    }
+    const delta = rrcSpend - dshSpend;
+    return { ...row, dshSpend, rrcSpend, delta };
+  });
+  const totalOrphanImpact = rowsWithImpact.reduce((s, r) => s + r.delta, 0);
+  const top3 = rowsWithImpact
+    .filter(r => r.delta > 0)
+    .sort((a, b) => b.delta - a.delta)
+    .slice(0, 3);
+
   return (
-    <div className="mb-8 p-4 bg-green-50 rounded">
-      <h2 className="text-lg font-bold mb-2">AI-Based Recommendations</h2>
-      <ul className="list-disc ml-6 mb-2">
-        <li>Consider moving orphan drugs ({orphanNDCs.map(n => n.ndc).join(", ")}) to a DSH hospital to preserve 340B savings.</li>
-        <li>Estimated orphan drug impact: ${orphanSpend.toLocaleString(undefined, {minimumFractionDigits: 2})}</li>
-        <li>Mitigation: Increase GPO contract negotiation, optimize formulary, and review alternative funding sources.</li>
-        <li>Site impact: Loss of 340B savings for non-orphan drugs, increased spend at GPO/WAC rates.</li>
+    <div className="mb-6 p-4 bg-green-50 rounded">
+      <h2 className="text-lg font-bold mb-2">AI Recommendations</h2>
+      <ul className="list-disc ml-6 space-y-1 text-sm">
+        <li>Estimated orphan impact moving to RRC: {toCurrency(totalOrphanImpact)}</li>
+        <li>
+          Top orphan NDCs increasing spend: {top3.length === 0 ? 'None' : top3.map((t: any) => `${t.ndc} ${toCurrency(t.delta)}`).join('; ')}
+        </li>
+        <li>Verify voluntary 340B pricing flags for orphans; confirm contract pricing accuracy.</li>
       </ul>
     </div>
   );
@@ -63,6 +84,12 @@ export default function PredictiveModeling() {
   const [impact, setImpact] = useState(null);
   const [analysisCreated, setAnalysisCreated] = useState(false);
   const [showTopNDCs, setShowTopNDCs] = useState(false);
+  const [validationFindings, setValidationFindings] = useState<{ type: 'warning' | 'error'; message: string; ndc?: string }[]>([]);
+  const [sitesFound, setSitesFound] = useState<string[]>([]);
+  const [vizType, setVizType] = useState<'site-stacked' | 'site-orphan-impact' | 'scenario-totals' | 'top-ndc'>('site-stacked');
+  // Site filter state
+  const [siteFilterEnabled, setSiteFilterEnabled] = useState<boolean>(false);
+  const [siteFilterText, setSiteFilterText] = useState<string>("East, Grove City, Owned Retail");
 
   function handleScenarioChange(e) {
     setScenario(e.target.value);
@@ -99,17 +126,36 @@ export default function PredictiveModeling() {
     reader.readAsText(file);
   }
 
-  function onPurchaseFiles(files) {
-    if (files.length === 0) return;
-    parseCsvFile(files[0], setPurchaseData);
+  // Parse multiple CSV files and combine rows
+  async function parseCsvFiles(files: File[], setter: (rows: any[]) => void) {
+    const readFileAsText = (file: File) => new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (e) => resolve(String(e.target?.result || ""));
+      reader.onerror = reject;
+      reader.readAsText(file);
+    });
+    const allRows: any[] = [];
+    for (const f of files) {
+      const text = await readFileAsText(f);
+      const parsed = Papa.parse(text, { header: true, skipEmptyLines: true });
+      const data = Array.isArray(parsed.data) ? (parsed.data as any[]) : [];
+      const cleaned = data.slice(2).filter(r => !isGrandTotalRow(r));
+      allRows.push(...cleaned);
+    }
+    setter(allRows);
   }
-  function onCatalogFiles(files) {
-    if (files.length === 0) return;
-    parseCsvFile(files[0], setCatalogData);
+
+  function onPurchaseFiles(files: File[]) {
+    if (!files || files.length === 0) return;
+    parseCsvFiles(files, setPurchaseData);
   }
-  function onOrphanFiles(files) {
-    if (files.length === 0) return;
-    parseCsvFile(files[0], setOrphanData);
+  function onCatalogFiles(files: File[]) {
+    if (!files || files.length === 0) return;
+    parseCsvFiles(files, setCatalogData);
+  }
+  function onOrphanFiles(files: File[]) {
+    if (!files || files.length === 0) return;
+    parseCsvFiles(files, setOrphanData);
   }
 
   // Helper: Breakdown by Drug
@@ -151,29 +197,92 @@ export default function PredictiveModeling() {
     };
   }, [breakdownByDrug]);
 
-  // Helper: Parse and breakdown for 340B, GPO, WAC using spreadsheet columns
+  // Helpers: column normalization and parsing across header variants
+  const normalizeKey = (s: string) => (s || "").toString().toLowerCase().replace(/[^a-z0-9]/g, "");
+  const lookupKey = (row: any, targets: string[]): string | undefined => {
+    const keys = Object.keys(row || {});
+    const normalizedTargets = targets.map(normalizeKey);
+    return keys.find(k => normalizedTargets.includes(normalizeKey(k)));
+  };
+  const numFrom = (row: any, targets: string[]): number => {
+    const key = lookupKey(row, targets);
+    if (!key) return 0;
+    const raw = (row[key] ?? "").toString();
+    const cleaned = raw.replace(/[^\d.\-]/g, "");
+    const n = parseFloat(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const strFrom = (row: any, targets: string[], fallback = ""): string => {
+    const key = lookupKey(row, targets);
+    if (!key) return fallback;
+    return (row[key] ?? fallback).toString().trim();
+  };
+  const boolFrom = (row: any, targets: string[]): boolean => {
+    const val = strFrom(row, targets, "").toLowerCase();
+    return val === "yes" || val === "y" || val === "true" || val === "1";
+  };
+
+  // Helper: Parse and breakdown for 340B, GPO, WAC using spreadsheet columns (case-insensitive)
   const ndcBreakdown = useMemo(() => {
     if (purchaseData.length === 0) return [];
-    return purchaseData.map(row => {
-      // Use exact column names from the uploaded CSV
-      const ndc = row["NDC"] || "Unknown";
-      const b_packages = parseFloat(String(row["340b Sum of Pkgs"] ?? "0").toString().replace(/,/g, "")) || 0;
-      const b_avg_price = parseFloat(String(row["340b Average of Price"] ?? "0").toString().replace(/[^\d.\-]/g, "")) || 0;
-      const b_amount_raw = parseFloat(String(row["340b Sum of Amount"] ?? "0").toString().replace(/[^\d.\-]/g, ""));
-      const b_total = Number.isFinite(b_amount_raw) && b_amount_raw !== 0 ? b_amount_raw : (b_packages * b_avg_price);
+    const findings: { type: 'warning' | 'error'; message: string; ndc?: string }[] = [];
+    const siteSet = new Set<string>();
+    const rows = purchaseData.map(row => {
+      const ndc = strFrom(row, ["NDC"] , "Unknown");
+      const site = strFrom(row, ["Site", "Location", "Facility"], "");
+      if (site) siteSet.add(site);
 
-      const gpo_packages = parseFloat(String(row["GPO Sum of Pkgs"] ?? "0").toString().replace(/,/g, "")) || 0;
-      const gpo_avg_price = parseFloat(String(row["GPO Average of Price"] ?? "0").toString().replace(/[^\d.\-]/g, "")) || 0;
-      const gpo_amount_raw = parseFloat(String(row["GPO Sum of Amount"] ?? "0").toString().replace(/[^\d.\-]/g, ""));
-      const gpo_total = Number.isFinite(gpo_amount_raw) && gpo_amount_raw !== 0 ? gpo_amount_raw : (gpo_packages * gpo_avg_price);
+      // 340B
+      const b_packages = numFrom(row, ["340B Sum of Pkgs", "340b Sum of Pkgs", "340B Pkgs"]);
+      const b_avg_price = numFrom(row, ["340B Average of Price", "340b Average of Price", "340B Avg Price"]);
+      const b_amount_raw = numFrom(row, ["340B Sum of Amount", "340b Sum of Amount", "340B Total"]);
+      const b_total = b_amount_raw !== 0 ? b_amount_raw : (b_packages * b_avg_price);
 
-      const wac_packages = parseFloat(String(row["WAC Sum of Pkgs"] ?? "0").toString().replace(/,/g, "")) || 0;
-      const wac_avg_price = parseFloat(String(row["WAC Average of Price"] ?? "0").toString().replace(/[^\d.\-]/g, "")) || 0;
-      const wac_amount_raw = parseFloat(String(row["WAC Sum of Amount"] ?? "0").toString().replace(/[^\d.\-]/g, ""));
-      const wac_total = Number.isFinite(wac_amount_raw) && wac_amount_raw !== 0 ? wac_amount_raw : (wac_packages * wac_avg_price);
-      const orphan = (row["NDC is Orphan"] || "NO").toString().toLowerCase() === "yes";
+      // GPO
+      const gpo_packages = numFrom(row, ["GPO Sum of Pkgs", "GPO Pkgs"]);
+      const gpo_avg_price = numFrom(row, ["GPO Average of Price", "GPO Avg Price"]);
+      const gpo_amount_raw = numFrom(row, ["GPO Sum of Amount", "GPO Total"]);
+      const gpo_total = gpo_amount_raw !== 0 ? gpo_amount_raw : (gpo_packages * gpo_avg_price);
+
+      // WAC
+      const wac_packages = numFrom(row, ["WAC Sum of Pkgs", "WAC Pkgs"]);
+      const wac_avg_price = numFrom(row, ["WAC Average of Price", "WAC Avg Price"]);
+      const wac_amount_raw = numFrom(row, ["WAC Sum of Amount", "WAC Total"]);
+      const wac_total = wac_amount_raw !== 0 ? wac_amount_raw : (wac_packages * wac_avg_price);
+
+      // Orphan + voluntary pricing flag
+      const orphan = boolFrom(row, ["NDC is Orphan", "Orphan", "Is Orphan"]);
+      const hasVoluntary = boolFrom(row, ["VERIFY IF ORPHAN HAS VOLUNTARY PRICING", "Has Voluntary 340B", "Voluntary 340B"]);
+      if (orphan && !lookupKey(row, ["VERIFY IF ORPHAN HAS VOLUNTARY PRICING", "Has Voluntary 340B"])) {
+        findings.push({ type: 'warning', message: 'Orphan flagged but voluntary pricing verification missing', ndc });
+      }
+
+      // Provided RRC/Exit fields (optional)
+      const rrc_b_pkgs = numFrom(row, ["RRC 340 B PKGS", "RRC 340B PKGS", "RRC 340B Packages"]);
+      const rrc_gpo_pkgs = numFrom(row, ["RRC GPO PKGS", "RRC GPO Packages"]);
+      const rrc_b_dollars = numFrom(row, ["RRC 340B $", "RRC 340B Dollars", "RRC 340B Total"]);
+      const rrc_gpo_dollars = numFrom(row, ["RRC GPO $", "RRC GPO Dollars", "RRC GPO Total"]);
+      const exit_qty = numFrom(row, ["PROGRAM EXIT QTY", "Program Exit Qty", "Exit Qty"]);
+      const exit_spend = numFrom(row, ["PROGRAM EXIT Spend", "Program Exit Spend", "Exit Spend"]);
+
+      // Simple calc validation when both amount and packages*avg are present
+      const approxEq = (a: number, b: number, tolPct = 0.02) => {
+        const denom = Math.max(1, Math.abs(b));
+        return Math.abs(a - b) / denom <= tolPct;
+      };
+      if (b_amount_raw && b_packages && b_avg_price && !approxEq(b_amount_raw, b_packages * b_avg_price)) {
+        findings.push({ type: 'warning', message: '340B total != packages * avg price', ndc });
+      }
+      if (gpo_amount_raw && gpo_packages && gpo_avg_price && !approxEq(gpo_amount_raw, gpo_packages * gpo_avg_price)) {
+        findings.push({ type: 'warning', message: 'GPO total != packages * avg price', ndc });
+      }
+      if (wac_amount_raw && wac_packages && wac_avg_price && !approxEq(wac_amount_raw, wac_packages * wac_avg_price)) {
+        findings.push({ type: 'warning', message: 'WAC total != packages * avg price', ndc });
+      }
+
       return {
         ndc,
+        site,
         b_packages,
         b_avg_price,
         b_total,
@@ -183,9 +292,19 @@ export default function PredictiveModeling() {
         wac_packages,
         wac_avg_price,
         wac_total,
-        orphan
+        orphan,
+        hasVoluntary,
+        rrc_b_pkgs,
+        rrc_gpo_pkgs,
+        rrc_b_dollars,
+        rrc_gpo_dollars,
+        exit_qty,
+        exit_spend,
       };
     });
+    setValidationFindings(findings);
+    setSitesFound(Array.from(siteSet));
+    return rows;
   }, [purchaseData]);
 
   // Helper: Totals for each pricing type
@@ -215,21 +334,37 @@ export default function PredictiveModeling() {
       // DSH total
       totalDSH += row.b_total + row.gpo_total + row.wac_total;
       // RRC scenario
-      if (row.orphan) {
-        // All packages (B, E, H) × GPO avg price
-        rrcSpendGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
-        // RRC total
-        totalRRC += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      const providedRrc = (Number(row.rrc_b_dollars || 0) + Number(row.rrc_gpo_dollars || 0)) > 0;
+      if (providedRrc) {
+        rrcSpend340b += Number(row.rrc_b_dollars || 0);
+        rrcSpendGpo += Number(row.rrc_gpo_dollars || 0);
+        totalRRC += Number(row.rrc_b_dollars || 0) + Number(row.rrc_gpo_dollars || 0);
       } else {
-        // 340B spend as above, GPO spend = (E + H) × F
-        rrcSpend340b += row.b_total;
-        rrcSpendGpo += (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
-        // RRC total
-        totalRRC += row.b_total + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        if (row.orphan) {
+          // Orphan: if voluntary pricing flagged, allow 340B at voluntary, else move all to GPO price
+          if (row.hasVoluntary) {
+            rrcSpend340b += row.b_packages * row.b_avg_price; // keep existing 340B total as approximation
+            rrcSpendGpo += (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+            totalRRC += (row.b_packages * row.b_avg_price) + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+          } else {
+            rrcSpendGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+            totalRRC += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+          }
+        } else {
+          // Non-orphan: keep 340B spend, convert GPO+WAC to GPO avg price
+          rrcSpend340b += row.b_total;
+          rrcSpendGpo += (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+          totalRRC += row.b_total + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        }
       }
       // Program Exit: all packages × GPO avg price
-      exitSpendGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
-      totalExit += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      if (Number(row.exit_spend || 0) > 0) {
+        exitSpendGpo += Number(row.exit_spend || 0);
+        totalExit += Number(row.exit_spend || 0);
+      } else {
+        exitSpendGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        totalExit += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      }
     });
     return {
       dshSpend340b,
@@ -275,6 +410,33 @@ export default function PredictiveModeling() {
     doc.save("impact_report.pdf");
   }
 
+  // Export per-site orphan/non-orphan impact CSV
+  function exportPerSiteImpactCSV() {
+  if (!displayPerSiteImpact || displayPerSiteImpact.length === 0) return;
+  const headers = ["Site","Orphan Impact (RRC - DSH)","Non-Orphan Impact (RRC - DSH)","Total Impact (RRC - DSH)"];
+  const rows = displayPerSiteImpact.map(s => [
+      s.site,
+      s.orphanImpact,
+      s.nonOrphanImpact,
+      (Number(s.orphanImpact || 0) + Number(s.nonOrphanImpact || 0))
+    ]);
+  // Append All Sites summary row
+  const totalOrphan = displayPerSiteImpact.reduce((sum, s) => sum + Number(s.orphanImpact || 0), 0);
+  const totalNonOrphan = displayPerSiteImpact.reduce((sum, s) => sum + Number(s.nonOrphanImpact || 0), 0);
+  const totalAll = totalOrphan + totalNonOrphan;
+  rows.push(["All Sites", totalOrphan, totalNonOrphan, totalAll]);
+    const csv = [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', 'site_orphan_impact.csv');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
   // Debug: Show parsed keys from first row
   const parsedKeys = useMemo(() => {
     if (purchaseData.length === 0) return [];
@@ -290,13 +452,21 @@ export default function PredictiveModeling() {
         const dshSpend = row.b_total + row.gpo_total + row.wac_total;
         // RRC Spend: orphan = all packages * GPO avg price, non-orphan = 340B total + (GPO+WAC packages * GPO avg price)
         let rrcSpend = 0;
-        if (row.orphan) {
-          rrcSpend = (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        if ((row.rrc_b_dollars || 0) > 0 || (row.rrc_gpo_dollars || 0) > 0) {
+          rrcSpend = Number(row.rrc_b_dollars || 0) + Number(row.rrc_gpo_dollars || 0);
+        } else if (row.orphan) {
+          if (row.hasVoluntary) {
+            rrcSpend = (row.b_packages * row.b_avg_price) + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+          } else {
+            rrcSpend = (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+          }
         } else {
           rrcSpend = row.b_total + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
         }
         // Program Exit Spend: all packages * GPO avg price
-        const exitSpend = (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        const exitSpend = Number(row.exit_spend || 0) > 0
+          ? Number(row.exit_spend)
+          : (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
         // Cost increases
         const rrcIncrease = rrcSpend - dshSpend;
         const exitIncrease = exitSpend - dshSpend;
@@ -312,6 +482,151 @@ export default function PredictiveModeling() {
       .sort((a, b) => b.exitIncrease - a.exitIncrease)
       .slice(0, 10);
   }, [ndcBreakdown]);
+
+  // Per-site aggregation for stacked visualization
+  const perSite = useMemo(() => {
+    const siteMap = new Map<string, { site: string; dsh340b: number; dshGpo: number; dshWac: number; rrc340b: number; rrcGpo: number; exitGpo: number }>();
+    const getSite = (name: string) => {
+      if (!siteMap.has(name)) {
+        siteMap.set(name, { site: name, dsh340b: 0, dshGpo: 0, dshWac: 0, rrc340b: 0, rrcGpo: 0, exitGpo: 0 });
+      }
+      return siteMap.get(name)!;
+    };
+    ndcBreakdown.forEach((row: any) => {
+      const s = getSite(row.site || 'Unknown');
+      // DSH
+      s.dsh340b += Number(row.b_total || 0);
+      s.dshGpo += Number(row.gpo_total || 0);
+      s.dshWac += Number(row.wac_total || 0);
+      // RRC
+      if ((row.rrc_b_dollars || 0) > 0 || (row.rrc_gpo_dollars || 0) > 0) {
+        s.rrc340b += Number(row.rrc_b_dollars || 0);
+        s.rrcGpo += Number(row.rrc_gpo_dollars || 0);
+      } else if (row.orphan) {
+        if (row.hasVoluntary) {
+          s.rrc340b += (row.b_packages * row.b_avg_price);
+          s.rrcGpo += (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        } else {
+          s.rrcGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        }
+      } else {
+        s.rrc340b += Number(row.b_total || 0);
+        s.rrcGpo += (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      }
+      // Exit
+      if (Number(row.exit_spend || 0) > 0) {
+        s.exitGpo += Number(row.exit_spend || 0);
+      } else {
+        s.exitGpo += (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      }
+    });
+    return Array.from(siteMap.values());
+  }, [ndcBreakdown]);
+
+  // Filtered per-site for display
+  const displayPerSite = useMemo(() => {
+    if (!siteFilterEnabled) return perSite;
+    const targets = new Set(
+      (siteFilterText || "")
+        .split(",")
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (targets.size === 0) return perSite;
+    return perSite.filter(s => targets.has((s.site || "Unknown").toLowerCase()));
+  }, [perSite, siteFilterEnabled, siteFilterText]);
+
+  // Site orphan vs non-orphan impact (RRC - DSH) stacked
+  const perSiteImpact = useMemo(() => {
+    const siteMap = new Map<string, { site: string; orphanImpact: number; nonOrphanImpact: number }>();
+    const getSite = (name: string) => {
+      if (!siteMap.has(name)) siteMap.set(name, { site: name, orphanImpact: 0, nonOrphanImpact: 0 });
+      return siteMap.get(name)!;
+    };
+    ndcBreakdown.forEach((row: any) => {
+      const s = getSite(row.site || 'Unknown');
+      const dshSpend = Number(row.b_total || 0) + Number(row.gpo_total || 0) + Number(row.wac_total || 0);
+      let rrcSpend = 0;
+      if ((row.rrc_b_dollars || 0) > 0 || (row.rrc_gpo_dollars || 0) > 0) {
+        rrcSpend = Number(row.rrc_b_dollars || 0) + Number(row.rrc_gpo_dollars || 0);
+      } else if (row.orphan) {
+        if (row.hasVoluntary) {
+          rrcSpend = (row.b_packages * row.b_avg_price) + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        } else {
+          rrcSpend = (row.b_packages + row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+        }
+      } else {
+        rrcSpend = Number(row.b_total || 0) + (row.gpo_packages + row.wac_packages) * row.gpo_avg_price;
+      }
+      const delta = rrcSpend - dshSpend;
+      if (row.orphan) s.orphanImpact += delta; else s.nonOrphanImpact += delta;
+    });
+    return Array.from(siteMap.values());
+  }, [ndcBreakdown]);
+
+  // Filtered per-site impact for display and export
+  const displayPerSiteImpact = useMemo(() => {
+    if (!siteFilterEnabled) return perSiteImpact;
+    const targets = new Set(
+      (siteFilterText || "")
+        .split(",")
+        .map(s => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (targets.size === 0) return perSiteImpact;
+    return perSiteImpact.filter(s => targets.has((s.site || "Unknown").toLowerCase()));
+  }, [perSiteImpact, siteFilterEnabled, siteFilterText]);
+
+  function SiteOrphanImpactStacked() {
+  const labels = displayPerSiteImpact.map(s => s.site);
+    const data = {
+      labels,
+      datasets: [
+    { label: 'Orphan Impact (RRC − DSH)', data: displayPerSiteImpact.map(s => s.orphanImpact), backgroundColor: '#f97316', stack: 'impact' },
+    { label: 'Non-Orphan Impact (RRC − DSH)', data: displayPerSiteImpact.map(s => s.nonOrphanImpact), backgroundColor: '#94a3b8', stack: 'impact' },
+      ]
+    };
+    const options: any = {
+      responsive: true,
+      plugins: {
+        legend: { position: 'right' },
+        tooltip: {
+          callbacks: { label: (ctx: any) => `${ctx.dataset.label}: $${Number(ctx.parsed.y || 0).toLocaleString()}` }
+        }
+      },
+      scales: { x: { stacked: true }, y: { stacked: true } }
+    };
+    return <Bar data={data} options={options} />;
+  }
+
+  function SiteStackedBarChart() {
+  const labels = displayPerSite.map(s => s.site);
+    const currency = (vals: number[]) => vals.map(v => Number(v || 0));
+    const data = {
+      labels,
+      datasets: [
+    { label: 'DSH 340B', data: currency(displayPerSite.map(s => s.dsh340b)), backgroundColor: '#6366f1', stack: 'DSH' },
+    { label: 'DSH GPO', data: currency(displayPerSite.map(s => s.dshGpo)), backgroundColor: '#10b981', stack: 'DSH' },
+    { label: 'DSH WAC', data: currency(displayPerSite.map(s => s.dshWac)), backgroundColor: '#f59e42', stack: 'DSH' },
+    { label: 'RRC 340B', data: currency(displayPerSite.map(s => s.rrc340b)), backgroundColor: '#2563eb', stack: 'RRC' },
+    { label: 'RRC GPO', data: currency(displayPerSite.map(s => s.rrcGpo)), backgroundColor: '#a78bfa', stack: 'RRC' },
+    { label: 'Exit GPO', data: currency(displayPerSite.map(s => s.exitGpo)), backgroundColor: '#fbbf24', stack: 'Exit' },
+      ]
+    };
+    const options: any = {
+      responsive: true,
+      plugins: {
+        legend: { position: 'right' },
+        tooltip: {
+          callbacks: {
+            label: (ctx: any) => `${ctx.dataset.label}: $${Number(ctx.parsed.y || 0).toLocaleString()}`
+          }
+        }
+      },
+      scales: { x: { stacked: true }, y: { stacked: true } }
+    };
+    return <Bar data={data} options={options} />;
+  }
 
   if (showTotals) {
     return (
@@ -400,6 +715,15 @@ export default function PredictiveModeling() {
         View Totals & Impact
       </button>
       <h1 className="text-2xl font-bold mb-4">Predictive Analytics: RRC/Program Exit Modeling</h1>
+      <div className="mb-4 flex items-center gap-3">
+        <label htmlFor="viz-select" className="font-semibold">Visualization</label>
+        <select id="viz-select" value={vizType} onChange={(e) => setVizType(e.target.value as any)} className="border rounded px-3 py-2">
+          <option value="site-stacked">Site Stacked Bar (DSH/RRC/Exit)</option>
+          <option value="site-orphan-impact">Site Orphan vs Non-Orphan Impact</option>
+          <option value="scenario-totals">Scenario Totals Bar</option>
+          <option value="top-ndc">Top NDC Pie</option>
+        </select>
+      </div>
       <div className="mb-6">
         <label htmlFor="scenario-select" className="block mb-2 font-semibold">Select Scenario</label>
         <select
@@ -413,9 +737,9 @@ export default function PredictiveModeling() {
         </select>
       </div>
       <div className="mb-6 grid grid-cols-1 md:grid-cols-3 gap-4">
-        <FileUpload onFilesChange={onPurchaseFiles} acceptedTypes={[".csv"]} title="Upload Purchase Data (CSV)" description="Upload your purchase data as a CSV file." />
-        <FileUpload onFilesChange={onCatalogFiles} acceptedTypes={[".csv"]} title="Upload Catalog List (CSV)" description="Upload your catalog list as a CSV file." />
-        <FileUpload onFilesChange={onOrphanFiles} acceptedTypes={[".csv"]} title="Upload Orphan Drug List (CSV)" description="Upload your orphan drug list as a CSV file." />
+        <FileUpload onFilesChange={onPurchaseFiles} acceptedTypes={[".csv"]} multiple title="Upload Purchase Data (CSV)" description="Upload one or more purchase CSVs to combine results." />
+        <FileUpload onFilesChange={onCatalogFiles} acceptedTypes={[".csv"]} multiple title="Upload Catalog List (CSV)" description="Upload one or more catalog CSVs." />
+        <FileUpload onFilesChange={onOrphanFiles} acceptedTypes={[".csv"]} multiple title="Upload Orphan Drug List (CSV)" description="Upload one or more orphan lists." />
       </div>
       {/* Impact summary and breakdown */}
       {impact !== null && (
@@ -481,22 +805,64 @@ export default function PredictiveModeling() {
           </div>
         </div>
       )}
-      {/* Additional Chart: Pie Chart of Purchases by Drug */}
-      {impact !== null && purchaseData.length > 0 && (
+      {/* Visualization options */}
+      {ndcBreakdown.length > 0 && (
         <div className="bg-white rounded shadow p-4 mb-4">
-          <h3 className="font-semibold mb-2">Pie Chart: Purchases by Drug</h3>
-          <Pie data={chartData} options={{ responsive: true, plugins: { legend: { position: "right" } } }} />
+          <h3 className="font-semibold mb-3">Visualization</h3>
+          {/* Site filter controls */}
+          <div className="flex flex-col gap-2 mb-4">
+            <label className="inline-flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={siteFilterEnabled} onChange={(e) => setSiteFilterEnabled(e.target.checked)} />
+              Filter by site
+            </label>
+            {siteFilterEnabled && (
+              <input
+                type="text"
+                value={siteFilterText}
+                onChange={(e) => setSiteFilterText(e.target.value)}
+                placeholder="Comma-separated sites (e.g., East, Grove City, Owned Retail)"
+                className="border rounded px-3 py-2 text-sm"
+              />
+            )}
+            {sitesFound.length > 0 && (
+              <div className="text-xs text-gray-500">Detected: {sitesFound.join(', ')}</div>
+            )}
+          </div>
+          {vizType === 'site-stacked' && (
+            <SiteStackedBarChart />
+          )}
+          {vizType === 'site-orphan-impact' && (
+            <>
+              <div className="flex justify-end mb-2">
+                <button className="bg-gray-700 text-white px-3 py-1.5 rounded text-sm" onClick={exportPerSiteImpactCSV}>
+                  Export Site Orphan Impact (CSV)
+                </button>
+              </div>
+              <SiteOrphanImpactStacked />
+            </>
+          )}
+          {vizType === 'scenario-totals' && (
+            <ScenarioBarChart summary={scenarioSummary} />
+          )}
+          {vizType === 'top-ndc' && (
+            <TopNdcPieChart ndcs={topNDCs} />
+          )}
         </div>
       )}
       {/* Pricing Type Breakdown Table with Orphan Indicator */}
       {ndcBreakdown.length > 0 && (
         <div className="mt-4">
           <h3 className="font-semibold mb-2">Breakdown by NDC and Pricing Type</h3>
+          {sitesFound.length > 0 && (
+            <div className="text-xs text-gray-600 mb-2">Sites detected: {sitesFound.join(', ')}</div>
+          )}
           <table className="min-w-full text-sm border">
             <thead>
               <tr className="bg-gray-100">
                 <th className="px-2 py-1 border">NDC</th>
+                <th className="px-2 py-1 border">Site</th>
                 <th className="px-2 py-1 border">Orphan</th>
+                <th className="px-2 py-1 border">Voluntary 340B</th>
                 <th className="px-2 py-1 border">340B Packages</th>
                 <th className="px-2 py-1 border">340B Avg Price</th>
                 <th className="px-2 py-1 border">340B Total</th>
@@ -506,13 +872,18 @@ export default function PredictiveModeling() {
                 <th className="px-2 py-1 border">WAC Packages</th>
                 <th className="px-2 py-1 border">WAC Avg Price</th>
                 <th className="px-2 py-1 border">WAC Total</th>
+                <th className="px-2 py-1 border">RRC 340B $</th>
+                <th className="px-2 py-1 border">RRC GPO $</th>
+                <th className="px-2 py-1 border">Exit Spend</th>
               </tr>
             </thead>
             <tbody>
               {ndcBreakdown.map((row, idx) => (
                 <tr key={row.ndc + idx} className={row.orphan ? "bg-yellow-100" : ""}>
                   <td className="px-2 py-1 border">{row.ndc}</td>
+                  <td className="px-2 py-1 border">{row.site || '-'}</td>
                   <td className="px-2 py-1 border text-center">{row.orphan ? "🟡 Orphan" : ""}</td>
+                  <td className="px-2 py-1 border text-center">{row.hasVoluntary ? "✅" : ""}</td>
                   <td className="px-2 py-1 border">{row.b_packages}</td>
                   <td className="px-2 py-1 border">${row.b_avg_price.toLocaleString()}</td>
                   <td className="px-2 py-1 border">${row.b_total.toLocaleString()}</td>
@@ -522,10 +893,29 @@ export default function PredictiveModeling() {
                   <td className="px-2 py-1 border">{row.wac_packages}</td>
                   <td className="px-2 py-1 border">${row.wac_avg_price.toLocaleString()}</td>
                   <td className="px-2 py-1 border">${row.wac_total.toLocaleString()}</td>
+                  <td className="px-2 py-1 border">${Number(row.rrc_b_dollars || 0).toLocaleString()}</td>
+                  <td className="px-2 py-1 border">${Number(row.rrc_gpo_dollars || 0).toLocaleString()}</td>
+                  <td className="px-2 py-1 border">${Number(row.exit_spend || 0).toLocaleString()}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+      {/* Validation results */}
+      {validationFindings.length > 0 && (
+        <div className="mt-4 p-3 bg-yellow-50 border border-yellow-200 rounded">
+          <div className="font-semibold mb-2">Validation checks</div>
+          <ul className="list-disc ml-6 text-sm">
+            {validationFindings.slice(0, 50).map((f, i) => (
+              <li key={i}>
+                {f.ndc ? (`NDC ${f.ndc}: ${f.message}`) : f.message}
+              </li>
+            ))}
+            {validationFindings.length > 50 && (
+              <li>...and {validationFindings.length - 50} more</li>
+            )}
+          </ul>
         </div>
       )}
       {/* Pricing Type Totals */}

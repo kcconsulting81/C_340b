@@ -1,7 +1,18 @@
+import { useState } from 'react';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { TrendingUp, TrendingDown, Download, BarChart3, PieChart, LineChart } from 'lucide-react';
+import { TrendingUp, TrendingDown, Download, BarChart3, PieChart } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart as RBarChart,
+  Bar,
+  CartesianGrid,
+  XAxis,
+  YAxis,
+  Tooltip,
+  Legend,
+} from 'recharts';
 
 interface AnalysisData {
   site: string;
@@ -32,6 +43,7 @@ interface AnalysisResultsProps {
 
 export function AnalysisResults({ results }: AnalysisResultsProps) {
   const { siteAnalysis, breakdowns } = results;
+  const [showChart, setShowChart] = useState(true);
   
   const totalResults = siteAnalysis.reduce((acc, site) => ({
     site: 'Total',
@@ -224,9 +236,9 @@ export function AnalysisResults({ results }: AnalysisResultsProps) {
         <div className="flex items-center justify-between mb-6">
           <h3 className="text-lg font-semibold">Breakdown by Site</h3>
           <div className="flex gap-2">
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" onClick={() => setShowChart((s) => !s)}>
               <PieChart className="h-4 w-4 mr-2" />
-              Charts
+              {showChart ? 'Table' : 'Charts'}
             </Button>
             <Button variant="outline" size="sm">
               <Download className="h-4 w-4 mr-2" />
@@ -234,52 +246,71 @@ export function AnalysisResults({ results }: AnalysisResultsProps) {
             </Button>
           </div>
         </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full">
-            <thead>
-              <tr className="border-b">
-                <th className="text-left p-3 font-semibold">Site</th>
-                <th className="text-right p-3 font-semibold">DSH Spend</th>
-                <th className="text-right p-3 font-semibold">RRC Spend</th>
-                <th className="text-right p-3 font-semibold">Exit Spend</th>
-                <th className="text-right p-3 font-semibold">RRC Impact</th>
-                <th className="text-right p-3 font-semibold">Exit Impact</th>
-                <th className="text-right p-3 font-semibold">RRC % Change</th>
-              </tr>
-            </thead>
-            <tbody>
-              {siteAnalysis.map((result, index) => (
-                <tr key={index} className="border-b hover:bg-muted/30 transition-colors">
-                  <td className="p-3 font-medium">{result.site}</td>
-                  <td className="p-3 text-right font-mono">{formatCurrency(result.dshSpend)}</td>
-                  <td className="p-3 text-right font-mono">{formatCurrency(result.rrcSpend)}</td>
-                  <td className="p-3 text-right font-mono">{formatCurrency(result.exitSpend)}</td>
-                  <td className={`p-3 text-right font-mono ${getImpactColor(result.rrcImpact)}`}>
-                    <div className="flex items-center justify-end gap-1">
-                      {getImpactIcon(result.rrcImpact)}
-                      {formatCurrency(Math.abs(result.rrcImpact))}
-                    </div>
-                  </td>
-                  <td className={`p-3 text-right font-mono ${getImpactColor(result.exitImpact)}`}>
-                    <div className="flex items-center justify-end gap-1">
-                      {getImpactIcon(result.exitImpact)}
-                      {formatCurrency(Math.abs(result.exitImpact))}
-                    </div>
-                  </td>
-                  <td className="p-3 text-right">
-                    <Badge 
-                      variant={result.rrcImpact > 0 ? "destructive" : "secondary"}
-                      className="font-mono"
-                    >
-                      {formatPercent(result.rrcSpend, result.dshSpend)}
-                    </Badge>
-                  </td>
+        {showChart ? (
+          <div className="w-full h-[360px]">
+            <ResponsiveContainer width="100%" height="100%">
+              <RBarChart data={siteAnalysis} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="site" tick={{ fontSize: 12 }} interval={0} angle={0} dx={0} />
+                <YAxis tickFormatter={(v) => formatCurrency(v as number)} tick={{ fontSize: 12 }} />
+                <Tooltip
+                  formatter={(value) => formatCurrency(Number(value))}
+                  labelFormatter={(label) => `Site: ${label}`}
+                />
+                <Legend />
+                <Bar dataKey="dshSpend" name="DSH Spend" stackId="a" fill="#3b82f6" />
+                <Bar dataKey="rrcSpend" name="RRC Spend" stackId="a" fill="#10b981" />
+                <Bar dataKey="exitSpend" name="Exit Spend" stackId="a" fill="#ef4444" />
+              </RBarChart>
+            </ResponsiveContainer>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead>
+                <tr className="border-b">
+                  <th className="text-left p-3 font-semibold">Site</th>
+                  <th className="text-right p-3 font-semibold">DSH Spend</th>
+                  <th className="text-right p-3 font-semibold">RRC Spend</th>
+                  <th className="text-right p-3 font-semibold">Exit Spend</th>
+                  <th className="text-right p-3 font-semibold">RRC Impact</th>
+                  <th className="text-right p-3 font-semibold">Exit Impact</th>
+                  <th className="text-right p-3 font-semibold">RRC % Change</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {siteAnalysis.map((result, index) => (
+                  <tr key={index} className="border-b hover:bg-muted/30 transition-colors">
+                    <td className="p-3 font-medium">{result.site}</td>
+                    <td className="p-3 text-right font-mono">{formatCurrency(result.dshSpend)}</td>
+                    <td className="p-3 text-right font-mono">{formatCurrency(result.rrcSpend)}</td>
+                    <td className="p-3 text-right font-mono">{formatCurrency(result.exitSpend)}</td>
+                    <td className={`p-3 text-right font-mono ${getImpactColor(result.rrcImpact)}`}>
+                      <div className="flex items-center justify-end gap-1">
+                        {getImpactIcon(result.rrcImpact)}
+                        {formatCurrency(Math.abs(result.rrcImpact))}
+                      </div>
+                    </td>
+                    <td className={`p-3 text-right font-mono ${getImpactColor(result.exitImpact)}`}>
+                      <div className="flex items-center justify-end gap-1">
+                        {getImpactIcon(result.exitImpact)}
+                        {formatCurrency(Math.abs(result.exitImpact))}
+                      </div>
+                    </td>
+                    <td className="p-3 text-right">
+                      <Badge 
+                        variant={result.rrcImpact > 0 ? "destructive" : "secondary"}
+                        className="font-mono"
+                      >
+                        {formatPercent(result.rrcSpend, result.dshSpend)}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
     </div>
   );
